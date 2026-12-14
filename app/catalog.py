@@ -94,7 +94,7 @@ def load_specs(
 
     for demo in enrichment.get("demo_providers", []):
         name = demo.get("name")
-        if not name:
+        if not name or config.DISABLE_DEMOS:
             continue
         specs.append(
             ProviderSpec(

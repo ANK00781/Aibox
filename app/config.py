@@ -32,3 +32,4 @@ FANOUT = int(os.environ.get("AIAGG_FANOUT", "3"))
 # Catalog entries only auto-enable when an adapter exists AND the transport is
 # usable in this deployment. Mocks are always available.
 DEFAULT_CATALOG_ENABLED = os.environ.get("AIAGG_DEFAULT_CATALOG_ENABLED", "0") == "1"
+DISABLE_DEMOS = os.environ.get("AIAGG_DISABLE_DEMOS", "0") == "1"
