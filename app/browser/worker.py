@@ -6,24 +6,26 @@ Runs in its own container and exposes a tiny HTTP API:
     POST /run    -> {"ok": true, "text": "..."} or {"ok": false, "error": "..."}
 
 The main app never imports Playwright; it just calls this worker for the
-``dom_scrape`` transport. Requests are serialized because the sync Playwright
-API is not safe to drive concurrently from many threads on one browser.
+``dom_scrape`` transport. Playwright's sync API is bound to the thread that
+started it, so all browser work is dispatched to a single dedicated owner thread.
 """
 from __future__ import annotations
 
 import json
 import os
+import queue
 import threading
 import time
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HEADLESS = os.environ.get("AIAGG_HEADLESS", "1") != "0"
 WORKER_HOST = os.environ.get("AIAGG_WORKER_HOST", "0.0.0.0")
 WORKER_PORT = int(os.environ.get("AIAGG_WORKER_PORT", "8090"))
 
-_lock = threading.Lock()
-_playwright = None
-_browser = None
+_jobs: "queue.Queue[tuple[dict, float, queue.Queue]]" = queue.Queue()
+_started = threading.Event()
+_worker_error: str | None = None
 
 _DEFAULT_UA = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -36,14 +38,14 @@ Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
 """
 
 
-def _ensure_browser():
-    global _playwright, _browser
-    if _browser is not None:
-        return _browser
-    from playwright.sync_api import sync_playwright  # imported lazily
+def _ensure_browser(playwright, browser):
+    if browser is not None and browser.is_connected():
+        return playwright, browser
+    if playwright is None:
+        from playwright.sync_api import sync_playwright  # imported lazily
 
-    _playwright = sync_playwright().start()
-    _browser = _playwright.chromium.launch(
+        playwright = sync_playwright().start()
+    browser = playwright.chromium.launch(
         headless=HEADLESS,
         args=[
             "--no-sandbox",
@@ -51,7 +53,7 @@ def _ensure_browser():
             "--disable-blink-features=AutomationControlled",
         ],
     )
-    return _browser
+    return playwright, browser
 
 
 def _stable_text(locator, stability_ms: int, deadline: float) -> str:
@@ -72,7 +74,7 @@ def _stable_text(locator, stability_ms: int, deadline: float) -> str:
     return last
 
 
-def run_prompt(adapter: dict, prompt: str, timeout: float | None = None) -> dict:
+def _run_prompt(browser, adapter: dict, prompt: str, timeout: float | None = None) -> dict:
     timeout = float(timeout or adapter.get("timeout") or 90)
     entry = adapter.get("entry") or adapter.get("url")
     if not entry:
@@ -82,58 +84,93 @@ def run_prompt(adapter: dict, prompt: str, timeout: float | None = None) -> dict
     reply_sel = adapter.get("reply_sel", "[class*=markdown]")
     stability_ms = int(adapter.get("stability_ms", 1200))
 
-    with _lock:
-        context = None
+    context = None
+    try:
+        context = browser.new_context(
+            user_agent=adapter.get("user_agent", _DEFAULT_UA),
+            viewport={"width": 1366, "height": 900},
+            locale="en-US",
+        )
+        context.add_init_script(_STEALTH_JS)
+        page = context.new_page()
+        page.goto(entry, wait_until="domcontentloaded", timeout=timeout * 1000)
+
+        box = page.wait_for_selector(input_sel, timeout=timeout * 1000)
+        box.click()
+        box.fill(prompt)
+
         try:
-            browser = _ensure_browser()
-            context = browser.new_context(
-                user_agent=adapter.get("user_agent", _DEFAULT_UA),
-                viewport={"width": 1366, "height": 900},
-                locale="en-US",
-            )
-            context.add_init_script(_STEALTH_JS)
-            page = context.new_page()
-            page.goto(entry, wait_until="domcontentloaded", timeout=timeout * 1000)
+            before = page.locator(reply_sel).count()
+        except Exception:  # noqa: BLE001
+            before = 0
 
-            box = page.wait_for_selector(input_sel, timeout=timeout * 1000)
-            box.click()
-            box.fill(prompt)
-
+        if send_sel:
             try:
-                before = page.locator(reply_sel).count()
-            except Exception:  # noqa: BLE001
-                before = 0
-
-            if send_sel:
-                try:
-                    page.click(send_sel, timeout=5000)
-                except Exception:  # noqa: BLE001 - fall back to Enter
-                    box.press("Enter")
-            else:
+                page.click(send_sel, timeout=5000)
+            except Exception:  # noqa: BLE001 - fall back to Enter
                 box.press("Enter")
+        else:
+            box.press("Enter")
 
-            # Wait until a new reply node appears.
-            deadline = time.time() + timeout
-            while time.time() < deadline:
-                try:
-                    if page.locator(reply_sel).count() > before:
-                        break
-                except Exception:  # noqa: BLE001
-                    pass
-                time.sleep(0.3)
+        # Wait until a new reply node appears.
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                if page.locator(reply_sel).count() > before:
+                    break
+            except Exception:  # noqa: BLE001
+                pass
+            time.sleep(0.3)
 
-            text = _stable_text(page.locator(reply_sel), stability_ms, deadline)
-            if not text.strip():
-                return {"ok": False, "error": "no reply text captured"}
-            return {"ok": True, "text": text.strip(), "adapter": adapter.get("name")}
+        text = _stable_text(page.locator(reply_sel), stability_ms, deadline)
+        if not text.strip():
+            return {"ok": False, "error": "no reply text captured"}
+        return {"ok": True, "text": text.strip(), "adapter": adapter.get("name")}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    finally:
+        if context is not None:
+            try:
+                context.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _owner_loop() -> None:
+    global _worker_error
+    playwright = None
+    browser = None
+    _started.set()
+    while True:
+        adapter, prompt, timeout, reply_q = _jobs.get()
+        try:
+            playwright, browser = _ensure_browser(playwright, browser)
+            result = _run_prompt(browser, adapter, prompt, timeout)
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-        finally:
-            if context is not None:
-                try:
-                    context.close()
-                except Exception:  # noqa: BLE001
-                    pass
+            traceback.print_exc()
+            result = {"ok": False, "error": f"worker: {exc}"}
+            try:
+                if browser is not None:
+                    browser.close()
+            except Exception:
+                pass
+            browser = None
+        try:
+            reply_q.put(result)
+        except Exception:
+            pass
+
+
+def run_prompt(adapter: dict, prompt: str, timeout: float | None = None) -> dict:
+    if not _started.is_set():
+        return {"ok": False, "error": "browser worker not started"}
+    reply_q: "queue.Queue[dict]" = queue.Queue(maxsize=1)
+    _jobs.put((adapter, prompt, timeout, reply_q))
+    wait = float(timeout or adapter.get("timeout") or 90) + 30
+    try:
+        return reply_q.get(timeout=wait)
+    except queue.Empty:
+        return {"ok": False, "error": "browser worker timed out"}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -174,6 +211,9 @@ class Handler(BaseHTTPRequestHandler):
 
 def serve():
     print(f"[worker] headless={HEADLESS} listening on {WORKER_HOST}:{WORKER_PORT}")
+    owner = threading.Thread(target=_owner_loop, name="browser-owner", daemon=True)
+    owner.start()
+    _started.wait(timeout=5)
     httpd = ThreadingHTTPServer((WORKER_HOST, WORKER_PORT), Handler)
     httpd.daemon_threads = True
     try:
