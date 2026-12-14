@@ -78,6 +78,16 @@ def _locator_text(locator) -> str:
         return ""
 
 
+def _as_list(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return [str(v) for v in value if str(v).strip()]
+    if isinstance(value, str) and value.strip():
+        return [value]
+    return []
+
+
 def _stable_text(locator, stability_ms: int, deadline: float) -> str:
     """Poll until the extracted reply text stops changing."""
     last = ""
@@ -95,14 +105,56 @@ def _stable_text(locator, stability_ms: int, deadline: float) -> str:
     return last
 
 
+def _first_visible(page, selectors: list[str], timeout_ms: int):
+    deadline = time.time() + (timeout_ms / 1000)
+    last_err = None
+    while time.time() < deadline:
+        for sel in selectors:
+            try:
+                loc = page.locator(sel)
+                if loc.count() > 0 and loc.first.is_visible():
+                    return sel, loc.first
+            except Exception as exc:  # noqa: BLE001
+                last_err = exc
+        page.wait_for_timeout(250)
+    if last_err:
+        raise last_err
+    raise RuntimeError(f"no visible selector matched: {selectors}")
+
+
+def _reply_locator(page, selectors: list[str]):
+    # Combine selectors; callers use count/text over the union.
+    if not selectors:
+        selectors = ["[class*=markdown]"]
+    return page.locator(", ".join(selectors))
+
+
+def _page_hint(page) -> str:
+    title = ""
+    url = ""
+    try:
+        title = page.title()
+    except Exception:
+        pass
+    try:
+        url = page.url
+    except Exception:
+        pass
+    hint = f"url={url} title={title!r}"
+    lower = (title + " " + url).lower()
+    if any(k in lower for k in ("sign in", "login", "log in", "signin")):
+        hint += " (looks like login required)"
+    return hint
+
+
 def _run_prompt(browser, adapter: dict, prompt: str, timeout: float | None = None) -> dict:
     timeout = float(timeout or adapter.get("timeout") or 90)
     entry = adapter.get("entry") or adapter.get("url")
     if not entry:
         return {"ok": False, "error": "adapter missing entry url"}
-    input_sel = adapter.get("input_sel", "textarea")
-    send_sel = adapter.get("send_sel", "button[type=submit]")
-    reply_sel = adapter.get("reply_sel", "[class*=markdown]")
+    input_sels = _as_list(adapter.get("input_sel")) or ["textarea", "[contenteditable='true']", "[role='textbox']"]
+    send_sels = _as_list(adapter.get("send_sel")) or ["button[type=submit]", "button[aria-label*='Send']"]
+    reply_sels = _as_list(adapter.get("reply_sel")) or ["[class*=markdown]", "[data-message-author-role='assistant']"]
     stability_ms = int(adapter.get("stability_ms", 1200))
 
     context = None
@@ -115,62 +167,74 @@ def _run_prompt(browser, adapter: dict, prompt: str, timeout: float | None = Non
         context.add_init_script(_STEALTH_JS)
         page = context.new_page()
         page.goto(entry, wait_until="domcontentloaded", timeout=timeout * 1000)
+        try:
+            page.wait_for_load_state("networkidle", timeout=8000)
+        except Exception:
+            pass
 
         try:
-            box = page.wait_for_selector(input_sel, timeout=min(timeout, 20) * 1000)
+            _, box = _first_visible(page, input_sels, min(timeout, 20) * 1000)
         except Exception as exc:
-            title = ""
-            try:
-                title = page.title()
-            except Exception:
-                pass
-            return {"ok": False, "error": f"input selector not found ({input_sel}) on {page.url} title={title!r}: {exc}"}
+            return {"ok": False, "error": f"input selector not found ({input_sels!r}) ({_page_hint(page)}): {exc}"}
         box.click()
-        box.fill(prompt)
-
         try:
-            before = page.locator(reply_sel).count()
+            box.fill(prompt)
+        except Exception:
+            page.keyboard.insert_text(prompt)
+
+        replies = _reply_locator(page, reply_sels)
+        try:
+            before = replies.count()
         except Exception:  # noqa: BLE001
             before = 0
 
-        if send_sel:
+        sent = False
+        for sel in send_sels:
             try:
-                page.click(send_sel, timeout=5000)
-            except Exception:  # noqa: BLE001 - fall back to Enter
+                btn = page.locator(sel).first
+                if btn.count() > 0 and btn.is_visible() and btn.is_enabled():
+                    btn.click(timeout=5000)
+                    sent = True
+                    break
+            except Exception:  # noqa: BLE001
+                continue
+        if not sent:
+            try:
                 box.press("Enter")
-        else:
-            box.press("Enter")
+            except Exception:
+                page.keyboard.press("Enter")
 
-        # Wait until a new reply node appears.
         appear_deadline = time.time() + min(timeout, 35)
         appeared = False
         while time.time() < appear_deadline:
             try:
-                if page.locator(reply_sel).count() > before:
+                if replies.count() > before:
                     appeared = True
                     break
             except Exception:  # noqa: BLE001
                 pass
-            time.sleep(0.3)
+            page.wait_for_timeout(300)
         if not appeared:
-            title = ""
+            return {
+                "ok": False,
+                "error": f"no reply appeared (selectors {reply_sels!r}, {_page_hint(page)}). Provider may need login/CAPTCHA or selectors need update.",
+            }
+
+        text = _stable_text(replies, stability_ms, min(time.time() + 45, time.time() + timeout))
+        if not text.strip():
+            # Debug aid: show what the selector actually matched.
+            sample = []
             try:
-                title = page.title()
+                for t in replies.all_inner_texts()[-3:]:
+                    t = _norm_text(t)
+                    if t:
+                        sample.append(t[:120])
             except Exception:
                 pass
             return {
                 "ok": False,
-                "error": f"no reply appeared (selector {reply_sel!r}, url={page.url}, title={title!r}). Provider may need login/CAPTCHA or selectors need update.",
+                "error": f"reply appeared but text was empty ({_page_hint(page)}, matched={replies.count() if replies else 0}, sample={sample!r})",
             }
-
-        text = _stable_text(page.locator(reply_sel), stability_ms, min(time.time() + 45, time.time() + timeout))
-        if not text.strip():
-            title = ""
-            try:
-                title = page.title()
-            except Exception:
-                pass
-            return {"ok": False, "error": f"reply appeared but text was empty (url={page.url}, title={title!r})"}
         return {"ok": True, "text": text.strip(), "adapter": adapter.get("name")}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
