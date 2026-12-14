@@ -48,11 +48,22 @@ class DomScrapeProvider(Provider):
             with urllib.request.urlopen(request, timeout=config.REQUEST_TIMEOUT + 15) as resp:
                 data = json.loads(resp.read().decode("utf-8", "replace"))
         except urllib.error.HTTPError as exc:
-            raise ProviderError(f"worker HTTP {exc.code}") from exc
+            detail = exc.read().decode("utf-8", "replace")[:300]
+            raise ProviderError(f"worker HTTP {exc.code}: {detail}") from exc
         except urllib.error.URLError as exc:
             raise ProviderError(f"worker unreachable: {exc.reason}") from exc
-        except json.JSONDecodeError as exc:
-            raise ProviderError("worker returned invalid JSON") from exc
+        except (ConnectionResetError, EOFError) as exc:
+            raise ProviderError(
+                "browser worker crashed/closed connection (check `docker logs ai-aggregator-browser`)"
+            ) from exc
+        except Exception as exc:
+            if exc.__class__.__name__ == "RemoteDisconnected":
+                raise ProviderError(
+                    "browser worker crashed/closed connection (check `docker logs ai-aggregator-browser`)"
+                ) from exc
+            raise ProviderError(f"worker request failed: {exc}") from exc
+        if not isinstance(data, dict):
+            raise ProviderError("worker returned invalid JSON")
         if not data.get("ok"):
             raise ProviderError(data.get("error") or "worker failed")
         return data
