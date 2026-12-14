@@ -57,14 +57,34 @@ def _ensure_browser(playwright, browser):
     return playwright, browser
 
 
+def _norm_text(text: str) -> str:
+    return "\n".join(line.rstrip() for line in (text or "").replace("\r", "").split("\n")).strip()
+
+
+def _locator_text(locator) -> str:
+    """Best-effort text extraction from the last meaningful match."""
+    try:
+        texts = locator.all_inner_texts()
+    except Exception:  # noqa: BLE001
+        texts = []
+    # Prefer the last non-empty block; some UIs keep an empty trailing node.
+    for text in reversed(texts):
+        t = _norm_text(text)
+        if t:
+            return t
+    try:
+        return _norm_text(locator.last.inner_text(timeout=1500))
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _stable_text(locator, stability_ms: int, deadline: float) -> str:
-    """Poll the last matched node until its text stops changing."""
+    """Poll until the extracted reply text stops changing."""
     last = ""
     last_change = time.time()
     while time.time() < deadline:
-        try:
-            text = locator.last.inner_text(timeout=1500)
-        except Exception:  # noqa: BLE001 - node may re-render
+        text = _locator_text(locator)
+        if not text:
             text = last
         if text != last:
             last = text
