@@ -95,7 +95,15 @@ def _run_prompt(browser, adapter: dict, prompt: str, timeout: float | None = Non
         page = context.new_page()
         page.goto(entry, wait_until="domcontentloaded", timeout=timeout * 1000)
 
-        box = page.wait_for_selector(input_sel, timeout=timeout * 1000)
+        try:
+            box = page.wait_for_selector(input_sel, timeout=min(timeout, 20) * 1000)
+        except Exception as exc:
+            title = ""
+            try:
+                title = page.title()
+            except Exception:
+                pass
+            return {"ok": False, "error": f"input selector not found ({input_sel}) on {page.url} title={title!r}: {exc}"}
         box.click()
         box.fill(prompt)
 
