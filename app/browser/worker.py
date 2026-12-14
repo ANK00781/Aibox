@@ -189,7 +189,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):  # noqa: N802
         if self.path == "/health":
-            self._json({"ok": True, "headless": HEADLESS})
+            info = {"ok": True, "headless": HEADLESS, "started": _started.is_set()}
+            try:
+                import playwright  # noqa: F401
+                info["playwright"] = True
+            except Exception as exc:
+                info["playwright"] = False
+                info["playwright_error"] = str(exc)
+            self._json(info)
         else:
             self._json({"error": "not found"}, 404)
 
