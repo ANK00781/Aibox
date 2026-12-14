@@ -99,6 +99,7 @@ class Orchestrator:
 
     # -- strategies ------------------------------------------------------
     def _single(self, req: LLMRequest, candidates: list[Provider]) -> Iterator[dict[str, Any]]:
+        errors: list[str] = []
         for provider in candidates:
             yield {"type": "provider_start", "provider": provider.name}
             started = time.perf_counter()
@@ -119,31 +120,38 @@ class Orchestrator:
                 yield {"type": "final", "text": text}
                 return
             except Exception as exc:  # noqa: BLE001
+                err = str(exc)
+                errors.append(f"{provider.name}: {err}")
                 yield {
                     "type": "provider_done",
                     "provider": provider.name,
                     "ok": False,
                     "text": "".join(acc),
-                    "error": str(exc),
+                    "error": err,
                     "latency_ms": round((time.perf_counter() - started) * 1000, 1),
                 }
                 if acc:
                     yield {"type": "final", "text": "".join(acc), "partial": True}
                     return
-        yield {"type": "error", "message": "all providers failed"}
+        detail = "; ".join(errors) if errors else "no providers available"
+        yield {"type": "error", "message": f"all providers failed ({detail})"}
 
     def _race(self, req: LLMRequest, candidates: list[Provider]) -> Iterator[dict[str, Any]]:
         winner: ProviderResult | None = None
+        errors: list[str] = []
         for event in self._run_parallel(candidates, req):
             if event["type"] == "_result":
                 result = event["result"]
                 if result.ok:
                     winner = result
                     break  # first success wins; remaining futures are cancelled
+                if result.error:
+                    errors.append(f"{result.provider}: {result.error}")
             else:
                 yield event
         if winner is None:
-            yield {"type": "error", "message": "all providers failed"}
+            detail = "; ".join(errors) if errors else "no providers available"
+            yield {"type": "error", "message": f"all providers failed ({detail})"}
             return
         yield {"type": "token", "provider": winner.provider, "text": winner.text}
         yield {"type": "final", "text": winner.text, "winner": winner.provider}
@@ -157,7 +165,8 @@ class Orchestrator:
                 yield event
         ok = [r for r in results if r.ok and r.text.strip()]
         if not ok:
-            yield {"type": "error", "message": "all providers failed"}
+            detail = "; ".join(r.error for r in results if r.error) or "no providers available"
+            yield {"type": "error", "message": f"all providers failed ({detail})"}
             return
         counts = Counter(_norm(r.text) for r in ok)
         top = counts.most_common(1)[0]
