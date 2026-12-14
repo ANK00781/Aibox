@@ -9,9 +9,9 @@
     "Deepseek": {
       "transport": "dom_scrape",
       "adapter": "deepseek.json",
-      "enabled": true,
-      "login_required": false,
-      "tags": ["pilot", "free"]
+      "enabled": false,
+      "login_required": true,
+      "tags": ["pilot", "free", "login-wall"]
     },
     "Qwen": {
       "transport": "dom_scrape",

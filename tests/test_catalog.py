@@ -17,8 +17,7 @@ class CatalogTests(unittest.TestCase):
         deepseek = specs["Deepseek"]
         self.assertEqual(deepseek.transport, "dom_scrape")
         self.assertEqual(deepseek.adapter, "deepseek.json")
-        self.assertTrue(deepseek.enabled)
-        self.assertFalse(deepseek.login_required)
+        self.assertIn("pilot", deepseek.tags)
 
     def test_demo_providers_present(self):
         specs = catalog.load_specs()
@@ -31,8 +30,9 @@ class RegistryTests(unittest.TestCase):
     def test_statuses_without_worker(self):
         reg = Registry()
         by_name = {s.name: s for s in reg.specs}
-        # dom_scrape pilots are enabled but need the browser worker
-        self.assertEqual(by_name["Deepseek"].status, "needs_browser")
+        # disabled dom_scrape pilot remains disabled without worker
+        self.assertEqual(by_name["Deepseek"].status, "disabled")
+        self.assertEqual(by_name["Qwen"].status, "needs_browser")
         # mocks are always ready
         self.assertEqual(by_name["Mock Alpha"].status, "ready")
         self.assertIn("Mock Alpha", reg.active_names())
