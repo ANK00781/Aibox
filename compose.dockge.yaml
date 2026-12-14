@@ -10,6 +10,7 @@ services:
       context: https://github.com/ANK00781/Aibox.git#main
       dockerfile: Dockerfile
     image: ai-aggregator-app:local
+    pull_policy: build
     container_name: ai-aggregator-app
     ports:
       - "${APP_PORT:-8080}:8080"
@@ -38,6 +39,7 @@ services:
       context: https://github.com/ANK00781/Aibox.git#main
       dockerfile: browser/Dockerfile
     image: ai-aggregator-browser:local
+    pull_policy: build
     container_name: ai-aggregator-browser
     shm_size: "1gb"
     environment:
