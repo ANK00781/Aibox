@@ -152,11 +152,13 @@ function makeStreamingBubble() {
       if (cursor.parentNode) cursor.remove();
       textEl.textContent = (textEl.textContent || "") + `\n[error] ${err}`;
     },
-    chip(label, ok) {
+    chip(label, ok, title) {
       const c = document.createElement("span");
       c.className = "chip " + (ok ? "ok" : "fail");
       c.textContent = label;
+      if (title) c.title = title;
       meta.appendChild(c);
+      return c;
     },
   };
 }
@@ -239,7 +241,7 @@ function handleEvent(ev, out, meta) {
     }
     case "provider_done": {
       const ms = ev.latency_ms != null ? ` ${ev.latency_ms}ms` : "";
-      out.chip(`${ev.provider} ${ev.ok ? "ok" : "fail"}${ms}`, ev.ok);
+      out.chip(`${ev.provider} ${ev.ok ? "ok" : "fail"}${ms}`, ev.ok, ev.error || "");
       log(`${ev.provider} ${ev.ok ? "ok" : "fail: " + (ev.error || "")}${ms}`);
       return null;
     }
