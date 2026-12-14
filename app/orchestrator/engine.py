@@ -112,11 +112,37 @@ class Orchestrator:
         for provider in candidates:
             yield {"type": "provider_start", "provider": provider.name}
             started = time.perf_counter()
+            q: "queue.Queue[tuple[str, Any]]" = queue.Queue()
+
+            def work(p: Provider = provider) -> None:
+                try:
+                    for token in p.stream(req):
+                        q.put(("token", token))
+                    q.put(("ok", None))
+                except Exception as exc:  # noqa: BLE001
+                    q.put(("err", exc))
+
+            threading.Thread(target=work, daemon=True).start()
             acc: list[str] = []
-            try:
-                for token in provider.stream(req):
-                    acc.append(token)
-                    yield {"type": "token", "provider": provider.name, "text": token}
+            failed: Exception | None = None
+            done = False
+            while not done:
+                try:
+                    kind, payload = q.get(timeout=10)
+                except queue.Empty:
+                    yield {"type": "heartbeat", "provider": provider.name}
+                    continue
+                if kind == "token":
+                    acc.append(payload)
+                    yield {"type": "token", "provider": provider.name, "text": payload}
+                elif kind == "err":
+                    failed = payload
+                    done = True
+                else:
+                    done = True
+
+            latency = round((time.perf_counter() - started) * 1000, 1)
+            if failed is None:
                 text = "".join(acc)
                 yield {
                     "type": "provider_done",
@@ -124,24 +150,24 @@ class Orchestrator:
                     "ok": True,
                     "text": text,
                     "error": None,
-                    "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+                    "latency_ms": latency,
                 }
                 yield {"type": "final", "text": text}
                 return
-            except Exception as exc:  # noqa: BLE001
-                err = str(exc)
-                errors.append(f"{provider.name}: {err}")
-                yield {
-                    "type": "provider_done",
-                    "provider": provider.name,
-                    "ok": False,
-                    "text": "".join(acc),
-                    "error": err,
-                    "latency_ms": round((time.perf_counter() - started) * 1000, 1),
-                }
-                if acc:
-                    yield {"type": "final", "text": "".join(acc), "partial": True}
-                    return
+
+            err = str(failed)
+            errors.append(f"{provider.name}: {err}")
+            yield {
+                "type": "provider_done",
+                "provider": provider.name,
+                "ok": False,
+                "text": "".join(acc),
+                "error": err,
+                "latency_ms": latency,
+            }
+            if acc:
+                yield {"type": "final", "text": "".join(acc), "partial": True}
+                return
         detail = "; ".join(errors) if errors else "no providers available"
         yield {"type": "error", "message": f"all providers failed ({detail})"}
 
