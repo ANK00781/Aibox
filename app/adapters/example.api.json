@@ -1,0 +1,26 @@
+{
+  "_comment": "TEMPLATE for the preferred api_replay transport. Capture the request a site makes (DevTools > Network), then fill this in and point providers.enriched.json at it. Placeholders: {{messages}}, {{prompt}}, {{model}}.",
+  "name": "example-api",
+  "transport": "api_replay",
+  "request": {
+    "url": "https://api.example.com/v1/chat/completions",
+    "method": "POST",
+    "headers": {
+      "content-type": "application/json",
+      "accept": "text/event-stream",
+      "user-agent": "Mozilla/5.0"
+    },
+    "body": {
+      "model": "{{model}}",
+      "messages": "{{messages}}",
+      "stream": true
+    },
+    "stream": true
+  },
+  "response": {
+    "mode": "sse",
+    "delta_path": "choices.0.delta.content",
+    "text_path": "choices.0.message.content",
+    "done_marker": "[DONE]"
+  }
+}

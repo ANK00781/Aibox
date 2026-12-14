@@ -1,0 +1,54 @@
+# Dockge-ready stack: use prebuilt images (no source needed in the stack dir).
+#
+# Build once on the host (same Docker host that runs Dockge):
+#   docker build -t ai-aggregator-app:local .
+#   docker build -t ai-aggregator-browser:local -f browser/Dockerfile .
+#
+# Then paste this file into a Dockge stack. Because there is no `build:` here,
+# Dockge only needs the images to exist locally.
+name: ai-aggregator
+
+services:
+  app:
+    image: ai-aggregator-app:local
+    container_name: ai-aggregator-app
+    ports:
+      - "${APP_PORT:-8080}:8080"
+    environment:
+      AIAGG_BROWSER_WORKER_URL: "http://browser:8090"
+      AIAGG_MAX_WORKERS: "${AIAGG_MAX_WORKERS:-8}"
+      AIAGG_FANOUT: "${AIAGG_FANOUT:-3}"
+      AIAGG_REQUEST_TIMEOUT: "${AIAGG_REQUEST_TIMEOUT:-90}"
+    # Named volume keeps data/adapters even though the source isn't in the stack dir.
+    volumes:
+      - aiagg-data:/app/app/data
+      - aiagg-adapters:/app/app/adapters
+    depends_on:
+      browser:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  browser:
+    image: ai-aggregator-browser:local
+    container_name: ai-aggregator-browser
+    shm_size: "1gb"
+    environment:
+      AIAGG_HEADLESS: "${AIAGG_HEADLESS:-1}"
+      AIAGG_WORKER_PORT: "8090"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  aiagg-data:
+  aiagg-adapters:

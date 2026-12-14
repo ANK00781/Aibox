@@ -1,0 +1,12 @@
+{
+  "name": "Deepseek",
+  "transport": "dom_scrape",
+  "entry": "https://chat.deepseek.com/",
+  "notes": "Free tier works without login for a limited number of messages. Selectors change often; update via the capture tool.",
+  "input_sel": "textarea",
+  "send_sel": "button[type=submit]",
+  "reply_sel": ".ds-markdown, .markdown-body",
+  "done_signal": "stop-button-absent",
+  "stability_ms": 1200,
+  "timeout": 90
+}

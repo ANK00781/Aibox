@@ -1,0 +1,12 @@
+{
+  "name": "Z AI",
+  "transport": "dom_scrape",
+  "entry": "https://chat.z.ai/",
+  "notes": "Z.ai free chat. Selectors are best-effort and should be verified with the capture tool.",
+  "input_sel": "textarea",
+  "send_sel": "button[type=submit]",
+  "reply_sel": "[class*=markdown]",
+  "done_signal": "stop-button-absent",
+  "stability_ms": 1200,
+  "timeout": 90
+}

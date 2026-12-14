@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AI Aggregator</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="logo">A</div>
+        <div>
+          <h1>AI Aggregator</h1>
+          <p class="muted">one brain · many providers</p>
+        </div>
+      </div>
+
+      <div class="stats" id="stats">
+        <div class="stat"><span id="activeCount">0</span><label>active</label></div>
+        <div class="stat"><span id="catalogCount">0</span><label>catalog</label></div>
+        <div class="stat"><span id="workerState">–</span><label>worker</label></div>
+      </div>
+
+      <div class="side-actions">
+        <input id="filter" type="search" placeholder="Filter providers…" />
+        <button id="reload" class="ghost" title="Reload catalog">↻</button>
+      </div>
+
+      <div class="provider-list" id="providerList"></div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="strategy">
+          <label for="strategy">Strategy</label>
+          <select id="strategy">
+            <option value="auto">Auto (router decides)</option>
+            <option value="single">Single (fast path)</option>
+            <option value="race">Race (first wins)</option>
+            <option value="vote">Vote (majority)</option>
+            <option value="map_reduce">Map-reduce (long input)</option>
+          </select>
+        </div>
+        <div class="trace" id="trace">Ready.</div>
+      </header>
+
+      <section class="chat" id="chat"></section>
+
+      <form class="composer" id="composer">
+        <textarea id="input" rows="1" placeholder="Ask anything. Shift+Enter for newline."></textarea>
+        <button type="submit" id="send">Send</button>
+      </form>
+
+      <details class="eventlog">
+        <summary>Event log</summary>
+        <pre id="log"></pre>
+      </details>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

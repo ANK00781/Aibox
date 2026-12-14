@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "defaults": {
+    "enabled": false,
+    "transport": "dom_scrape",
+    "login_required": true
+  },
+  "providers": {
+    "Deepseek": {
+      "transport": "dom_scrape",
+      "adapter": "deepseek.json",
+      "enabled": true,
+      "login_required": false,
+      "tags": ["pilot", "free"]
+    },
+    "Qwen": {
+      "transport": "dom_scrape",
+      "adapter": "qwen.json",
+      "enabled": true,
+      "login_required": false,
+      "tags": ["pilot", "free"]
+    },
+    "Z AI": {
+      "transport": "dom_scrape",
+      "adapter": "zai.json",
+      "enabled": true,
+      "login_required": false,
+      "tags": ["pilot", "free"]
+    }
+  },
+  "demo_providers": [
+    {
+      "name": "Mock Alpha",
+      "pricing": "Free",
+      "privacy": "Privacy focused",
+      "color": "4F9CF9",
+      "transport": "mock",
+      "enabled": true,
+      "tags": ["demo", "fast"],
+      "options": { "style": "concise", "delay": 0.015, "fail_rate": 0.0 }
+    },
+    {
+      "name": "Mock Beta",
+      "pricing": "Free",
+      "privacy": "Privacy focused",
+      "color": "22C55E",
+      "transport": "mock",
+      "enabled": true,
+      "tags": ["demo", "verbose"],
+      "options": { "style": "verbose", "delay": 0.015, "fail_rate": 0.0 }
+    },
+    {
+      "name": "Mock Gamma",
+      "pricing": "Free",
+      "privacy": "Privacy friendly",
+      "color": "A855F7",
+      "transport": "mock",
+      "enabled": true,
+      "tags": ["demo", "reasoning"],
+      "options": { "style": "reasoning", "delay": 0.02, "fail_rate": 0.0 }
+    },
+    {
+      "name": "Mock Flaky",
+      "pricing": "Free",
+      "privacy": "Not for privacy",
+      "color": "F97316",
+      "transport": "mock",
+      "enabled": true,
+      "tags": ["demo", "unreliable"],
+      "options": { "style": "concise", "delay": 0.01, "fail_rate": 0.7 }
+    }
+  ]
+}

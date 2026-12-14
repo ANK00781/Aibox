@@ -1,0 +1,12 @@
+{
+  "name": "Qwen",
+  "transport": "dom_scrape",
+  "entry": "https://chat.qwen.ai/",
+  "notes": "Free usage without login is limited. Update selectors when the UI changes.",
+  "input_sel": "textarea",
+  "send_sel": "button[type=submit]",
+  "reply_sel": "[class*=markdown], .qwen-markdown",
+  "done_signal": "stop-button-absent",
+  "stability_ms": 1200,
+  "timeout": 90
+}

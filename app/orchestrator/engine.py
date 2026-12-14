@@ -1,0 +1,273 @@
+"""The orchestrator: routes a request and merges provider answers.
+
+``Orchestrator.run`` is a generator of event dicts, which the HTTP server turns
+into a Server-Sent Events stream for the GUI:
+
+    route, provider_start, token, provider_done, final, error
+"""
+from __future__ import annotations
+
+import time
+from collections import Counter
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Any
+
+from ..models import LLMRequest, Message, ProviderResult
+from ..providers.base import Provider
+from ..registry import Registry
+from .chunker import chunk_text
+from .router import classify
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.lower().split())
+
+
+class Orchestrator:
+    def __init__(self, registry: Registry) -> None:
+        self.registry = registry
+
+    # -- selection -------------------------------------------------------
+    def _spec_tags(self, name: str) -> set[str]:
+        for spec in self.registry.specs:
+            if spec.name == name:
+                return set(spec.tags)
+        return set()
+
+    def _rank(self, name: str) -> tuple[int, str]:
+        tags = self._spec_tags(name)
+        if "unreliable" in tags:
+            rank = 2
+        elif "fast" in tags:
+            rank = 0
+        else:
+            rank = 1
+        return (rank, name)
+
+    def _select(self, n: int, exclude: frozenset[str] = frozenset()) -> list[Provider]:
+        names = [name for name in self.registry.active_names() if name not in exclude]
+        names.sort(key=self._rank)
+        chosen = names[: max(1, n)]
+        return [self.registry.get(name) for name in chosen if self.registry.get(name)]
+
+    # -- helpers ---------------------------------------------------------
+    def _complete_one(self, provider: Provider, req: LLMRequest) -> ProviderResult:
+        start = time.perf_counter()
+        try:
+            text = provider.complete(req)
+            return ProviderResult(
+                provider=provider.name,
+                text=text,
+                ok=True,
+                latency_ms=(time.perf_counter() - start) * 1000,
+            )
+        except Exception as exc:  # noqa: BLE001 - report any provider failure
+            return ProviderResult(
+                provider=provider.name,
+                ok=False,
+                error=str(exc),
+                latency_ms=(time.perf_counter() - start) * 1000,
+            )
+
+    def _run_parallel(
+        self, providers: list[Provider], req: LLMRequest
+    ) -> Iterator[dict[str, Any]]:
+        """Run ``complete`` concurrently, yielding events as each finishes.
+
+        Yields ``("start", provider)`` / ``("result", ProviderResult)`` tuples
+        wrapped as events. Returns nothing; caller collects results.
+        """
+        executor = ThreadPoolExecutor(max_workers=max(1, len(providers)))
+        try:
+            futures = {
+                executor.submit(self._complete_one, p, req): p for p in providers
+            }
+            for provider in providers:
+                yield {"type": "provider_start", "provider": provider.name}
+            for fut in as_completed(futures):
+                result = fut.result()
+                yield {"type": "provider_done", **result.as_dict()}
+                yield {"type": "_result", "result": result}
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
+
+    # -- strategies ------------------------------------------------------
+    def _single(self, req: LLMRequest, candidates: list[Provider]) -> Iterator[dict[str, Any]]:
+        for provider in candidates:
+            yield {"type": "provider_start", "provider": provider.name}
+            started = time.perf_counter()
+            acc: list[str] = []
+            try:
+                for token in provider.stream(req):
+                    acc.append(token)
+                    yield {"type": "token", "provider": provider.name, "text": token}
+                text = "".join(acc)
+                yield {
+                    "type": "provider_done",
+                    "provider": provider.name,
+                    "ok": True,
+                    "text": text,
+                    "error": None,
+                    "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+                }
+                yield {"type": "final", "text": text}
+                return
+            except Exception as exc:  # noqa: BLE001
+                yield {
+                    "type": "provider_done",
+                    "provider": provider.name,
+                    "ok": False,
+                    "text": "".join(acc),
+                    "error": str(exc),
+                    "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+                }
+                if acc:
+                    yield {"type": "final", "text": "".join(acc), "partial": True}
+                    return
+        yield {"type": "error", "message": "all providers failed"}
+
+    def _race(self, req: LLMRequest, candidates: list[Provider]) -> Iterator[dict[str, Any]]:
+        winner: ProviderResult | None = None
+        for event in self._run_parallel(candidates, req):
+            if event["type"] == "_result":
+                result = event["result"]
+                if result.ok:
+                    winner = result
+                    break  # first success wins; remaining futures are cancelled
+            else:
+                yield event
+        if winner is None:
+            yield {"type": "error", "message": "all providers failed"}
+            return
+        yield {"type": "token", "provider": winner.provider, "text": winner.text}
+        yield {"type": "final", "text": winner.text, "winner": winner.provider}
+
+    def _vote(self, req: LLMRequest, candidates: list[Provider]) -> Iterator[dict[str, Any]]:
+        results: list[ProviderResult] = []
+        for event in self._run_parallel(candidates, req):
+            if event["type"] == "_result":
+                results.append(event["result"])
+            else:
+                yield event
+        ok = [r for r in results if r.ok and r.text.strip()]
+        if not ok:
+            yield {"type": "error", "message": "all providers failed"}
+            return
+        counts = Counter(_norm(r.text) for r in ok)
+        top = counts.most_common(1)[0]
+        if top[1] > 1:
+            winner = next(r for r in ok if _norm(r.text) == top[0])
+            reason = f"majority ({top[1]}/{len(ok)})"
+        else:
+            winner = max(ok, key=lambda r: len(r.text))
+            reason = "longest answer (no majority)"
+        yield {
+            "type": "token",
+            "provider": winner.provider,
+            "text": winner.text,
+        }
+        yield {
+            "type": "final",
+            "text": winner.text,
+            "winner": winner.provider,
+            "vote": reason,
+        }
+
+    def _map_reduce(
+        self, req: LLMRequest, candidates: list[Provider]
+    ) -> Iterator[dict[str, Any]]:
+        chunks = chunk_text(req.prompt)
+        if len(chunks) <= 1:
+            yield from self._single(req, candidates)
+            return
+
+        partials: list[tuple[str, str]] = []
+        for i, chunk in enumerate(chunks):
+            provider = candidates[i % len(candidates)]
+            yield {
+                "type": "provider_start",
+                "provider": provider.name,
+                "chunk": i + 1,
+                "total": len(chunks),
+            }
+            sub = LLMRequest(
+                messages=[
+                    Message("system", "Answer only the following excerpt; be concise."),
+                    Message("user", chunk),
+                ],
+                model=req.model,
+            )
+            result = self._complete_one(provider, sub)
+            yield {"type": "provider_done", **result.as_dict()}
+            if result.ok and result.text.strip():
+                partials.append((provider.name, result.text.strip()))
+
+        if not partials:
+            yield {"type": "error", "message": "no chunk produced an answer"}
+            return
+
+        joined = "\n\n".join(
+            f"[Part {i + 1} from {name}]\n{text}" for i, (name, text) in enumerate(partials)
+        )
+        synth = candidates[0]
+        yield {"type": "provider_start", "provider": synth.name, "synth": True}
+        synth_req = LLMRequest(
+            messages=[
+                Message("system", "Merge these partial answers into one coherent final answer."),
+                Message("user", joined),
+            ],
+            model=req.model,
+        )
+        started = time.perf_counter()
+        acc: list[str] = []
+        try:
+            for token in synth.stream(synth_req):
+                acc.append(token)
+                yield {"type": "token", "provider": synth.name, "text": token}
+            yield {
+                "type": "provider_done",
+                "provider": synth.name,
+                "ok": True,
+                "text": "".join(acc),
+                "error": None,
+                "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+            }
+            yield {"type": "final", "text": "".join(acc), "chunks": len(chunks)}
+        except Exception as exc:  # noqa: BLE001
+            yield {"type": "provider_done", "provider": synth.name, "ok": False, "error": str(exc)}
+            yield {"type": "final", "text": joined, "partial": True, "chunks": len(chunks)}
+
+    # -- entrypoint ------------------------------------------------------
+    def run(self, req: LLMRequest, strategy: str = "auto") -> Iterator[dict[str, Any]]:
+        available = len(self.registry.active())
+        route = classify(req, available, strategy)
+        if available == 0:
+            yield {"type": "error", "message": "no providers available"}
+            return
+
+        candidates = self._select(
+            available if route.strategy == "single" else max(1, route.fanout)
+        )
+        if not candidates:
+            yield {"type": "error", "message": "no providers selected"}
+            return
+
+        yield {
+            "type": "route",
+            "strategy": route.strategy,
+            "reason": route.reason,
+            "providers": [p.name for p in candidates],
+        }
+
+        try:
+            if route.strategy == "race":
+                yield from self._race(req, candidates)
+            elif route.strategy == "vote":
+                yield from self._vote(req, candidates)
+            elif route.strategy == "map_reduce":
+                yield from self._map_reduce(req, candidates)
+            else:
+                yield from self._single(req, candidates)
+        except Exception as exc:  # noqa: BLE001 - never crash the stream
+            yield {"type": "error", "message": f"orchestrator failure: {exc}"}

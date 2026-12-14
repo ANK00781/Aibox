@@ -1,0 +1,53 @@
+# Dockge-ready stack: build from local source.
+# Place this whole project inside your Dockge stacks directory, e.g.
+#   /opt/stacks/ai-aggregator/
+# so the `build.context: .` below can find Dockerfile and app/.
+name: ai-aggregator
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ai-aggregator-app:local
+    container_name: ai-aggregator-app
+    ports:
+      - "${APP_PORT:-8080}:8080"
+    environment:
+      AIAGG_BROWSER_WORKER_URL: "http://browser:8090"
+      AIAGG_MAX_WORKERS: "${AIAGG_MAX_WORKERS:-8}"
+      AIAGG_FANOUT: "${AIAGG_FANOUT:-3}"
+      AIAGG_REQUEST_TIMEOUT: "${AIAGG_REQUEST_TIMEOUT:-90}"
+      AIAGG_CHUNK_CHARS: "${AIAGG_CHUNK_CHARS:-1800}"
+    volumes:
+      # Host-editable data + adapters (relative to the stack directory).
+      - ./app/data:/app/app/data
+      - ./app/adapters:/app/app/adapters
+    depends_on:
+      browser:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  browser:
+    build:
+      context: .
+      dockerfile: browser/Dockerfile
+    image: ai-aggregator-browser:local
+    container_name: ai-aggregator-browser
+    shm_size: "1gb"
+    environment:
+      AIAGG_HEADLESS: "${AIAGG_HEADLESS:-1}"
+      AIAGG_WORKER_PORT: "8090"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
