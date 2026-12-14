@@ -7,10 +7,11 @@ into a Server-Sent Events stream for the GUI:
 """
 from __future__ import annotations
 
+import queue
+import threading
 import time
 from collections import Counter
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
 from ..models import LLMRequest, Message, ProviderResult
@@ -78,24 +79,32 @@ class Orchestrator:
     def _run_parallel(
         self, providers: list[Provider], req: LLMRequest
     ) -> Iterator[dict[str, Any]]:
-        """Run ``complete`` concurrently, yielding events as each finishes.
+        """Run ``complete`` concurrently, yielding events as each finishes."""
+        out: "queue.Queue[dict[str, Any]]" = queue.Queue()
+        done_sentinel = object()
+        total = len(providers)
 
-        Yields ``("start", provider)`` / ``("result", ProviderResult)`` tuples
-        wrapped as events. Returns nothing; caller collects results.
-        """
-        executor = ThreadPoolExecutor(max_workers=max(1, len(providers)))
-        try:
-            futures = {
-                executor.submit(self._complete_one, p, req): p for p in providers
-            }
-            for provider in providers:
-                yield {"type": "provider_start", "provider": provider.name}
-            for fut in as_completed(futures):
-                result = fut.result()
-                yield {"type": "provider_done", **result.as_dict()}
-                yield {"type": "_result", "result": result}
-        finally:
-            executor.shutdown(wait=False, cancel_futures=True)
+        def worker(p: Provider) -> None:
+            result = self._complete_one(p, req)
+            out.put({"type": "provider_done", **result.as_dict()})
+            out.put({"type": "_result", "result": result})
+            out.put(done_sentinel)
+
+        for provider in providers:
+            yield {"type": "provider_start", "provider": provider.name}
+            threading.Thread(target=worker, args=(provider,), daemon=True).start()
+
+        finished = 0
+        while finished < total:
+            try:
+                item = out.get(timeout=10)
+            except queue.Empty:
+                yield {"type": "heartbeat"}
+                continue
+            if item is done_sentinel:
+                finished += 1
+                continue
+            yield item
 
     # -- strategies ------------------------------------------------------
     def _single(self, req: LLMRequest, candidates: list[Provider]) -> Iterator[dict[str, Any]]:
