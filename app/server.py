@@ -93,7 +93,10 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", ""):
             path = "/index.html"
         rel = path.lstrip("/")
-        if ".." in rel.split("/"):
+        # Allow both /static/foo.js and /foo.js
+        if rel.startswith("static/"):
+            rel = rel[len("static/") :]
+        if not rel or ".." in rel.split("/"):
             self._send_json({"error": "bad path"}, status=400)
             return
         target = (config.STATIC_DIR / rel).resolve()
