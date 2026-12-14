@@ -25,6 +25,7 @@ WORKER_PORT = int(os.environ.get("AIAGG_WORKER_PORT", "8090"))
 
 _jobs: "queue.Queue[tuple[dict, float, queue.Queue]]" = queue.Queue()
 _started = threading.Event()
+_busy = threading.Lock()
 _worker_error: str | None = None
 
 _DEFAULT_UA = (
@@ -121,18 +122,35 @@ def _run_prompt(browser, adapter: dict, prompt: str, timeout: float | None = Non
             box.press("Enter")
 
         # Wait until a new reply node appears.
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        appear_deadline = time.time() + min(timeout, 35)
+        appeared = False
+        while time.time() < appear_deadline:
             try:
                 if page.locator(reply_sel).count() > before:
+                    appeared = True
                     break
             except Exception:  # noqa: BLE001
                 pass
             time.sleep(0.3)
+        if not appeared:
+            title = ""
+            try:
+                title = page.title()
+            except Exception:
+                pass
+            return {
+                "ok": False,
+                "error": f"no reply appeared (selector {reply_sel!r}, url={page.url}, title={title!r}). Provider may need login/CAPTCHA or selectors need update.",
+            }
 
-        text = _stable_text(page.locator(reply_sel), stability_ms, deadline)
+        text = _stable_text(page.locator(reply_sel), stability_ms, min(time.time() + 45, time.time() + timeout))
         if not text.strip():
-            return {"ok": False, "error": "no reply text captured"}
+            title = ""
+            try:
+                title = page.title()
+            except Exception:
+                pass
+            return {"ok": False, "error": f"reply appeared but text was empty (url={page.url}, title={title!r})"}
         return {"ok": True, "text": text.strip(), "adapter": adapter.get("name")}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
@@ -172,6 +190,8 @@ def _owner_loop() -> None:
 def run_prompt(adapter: dict, prompt: str, timeout: float | None = None) -> dict:
     if not _started.is_set():
         return {"ok": False, "error": "browser worker not started"}
+    if not _busy.acquire(blocking=False):
+        return {"ok": False, "error": "browser worker busy (another provider is still running)"}
     reply_q: "queue.Queue[dict]" = queue.Queue(maxsize=1)
     _jobs.put((adapter, prompt, timeout, reply_q))
     wait = float(timeout or adapter.get("timeout") or 90) + 30
@@ -179,6 +199,8 @@ def run_prompt(adapter: dict, prompt: str, timeout: float | None = None) -> dict
         return reply_q.get(timeout=wait)
     except queue.Empty:
         return {"ok": False, "error": "browser worker timed out"}
+    finally:
+        _busy.release()
 
 
 class Handler(BaseHTTPRequestHandler):

@@ -251,6 +251,14 @@ function handleEvent(ev, out, meta) {
       if (ev.vote) out.chip(ev.vote, true);
       return ev.text;
     }
+    case "heartbeat": {
+      if (ev.provider) {
+        els.trace.textContent = `Working… waiting for ${ev.provider}`;
+      } else {
+        els.trace.textContent = "Working… providers still running";
+      }
+      return null;
+    }
     case "error": {
       log(`error: ${ev.message}`);
       out.fail(ev.message);
