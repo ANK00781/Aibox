@@ -184,9 +184,9 @@ def _run_prompt(browser, adapter: dict, prompt: str, timeout: float | None = Non
 
         replies = _reply_locator(page, reply_sels)
         try:
-            before = replies.count()
+            before_text = _locator_text(replies)
         except Exception:  # noqa: BLE001
-            before = 0
+            before_text = ""
 
         sent = False
         for sel in send_sels:
@@ -208,7 +208,9 @@ def _run_prompt(browser, adapter: dict, prompt: str, timeout: float | None = Non
         appeared = False
         while time.time() < appear_deadline:
             try:
-                if replies.count() > before:
+                current = _locator_text(replies)
+                # New non-empty text that differs from pre-send content counts as a reply.
+                if current and current != before_text:
                     appeared = True
                     break
             except Exception:  # noqa: BLE001
@@ -222,18 +224,21 @@ def _run_prompt(browser, adapter: dict, prompt: str, timeout: float | None = Non
 
         text = _stable_text(replies, stability_ms, min(time.time() + 45, time.time() + timeout))
         if not text.strip():
-            # Debug aid: show what the selector actually matched.
             sample = []
             try:
-                for t in replies.all_inner_texts()[-3:]:
+                for t in replies.all_inner_texts()[-5:]:
                     t = _norm_text(t)
                     if t:
                         sample.append(t[:120])
             except Exception:
                 pass
+            try:
+                count = replies.count()
+            except Exception:
+                count = 0
             return {
                 "ok": False,
-                "error": f"reply appeared but text was empty ({_page_hint(page)}, matched={replies.count() if replies else 0}, sample={sample!r})",
+                "error": f"reply appeared but text was empty ({_page_hint(page)}, matched={count}, sample={sample!r})",
             }
         return {"ok": True, "text": text.strip(), "adapter": adapter.get("name")}
     except Exception as exc:  # noqa: BLE001
