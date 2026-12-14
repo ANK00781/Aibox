@@ -83,13 +83,14 @@ def run_prompt(adapter: dict, prompt: str, timeout: float | None = None) -> dict
     stability_ms = int(adapter.get("stability_ms", 1200))
 
     with _lock:
-        browser = _ensure_browser()
-        context = browser.new_context(
-            user_agent=adapter.get("user_agent", _DEFAULT_UA),
-            viewport={"width": 1366, "height": 900},
-            locale="en-US",
-        )
+        context = None
         try:
+            browser = _ensure_browser()
+            context = browser.new_context(
+                user_agent=adapter.get("user_agent", _DEFAULT_UA),
+                viewport={"width": 1366, "height": 900},
+                locale="en-US",
+            )
             context.add_init_script(_STEALTH_JS)
             page = context.new_page()
             page.goto(entry, wait_until="domcontentloaded", timeout=timeout * 1000)
@@ -128,7 +129,11 @@ def run_prompt(adapter: dict, prompt: str, timeout: float | None = None) -> dict
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
         finally:
-            context.close()
+            if context is not None:
+                try:
+                    context.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
 
 class Handler(BaseHTTPRequestHandler):
