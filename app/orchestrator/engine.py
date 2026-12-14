@@ -35,20 +35,25 @@ class Orchestrator:
                 return set(spec.tags)
         return set()
 
-    def _rank(self, name: str) -> tuple[int, str]:
+    def _rank(self, name: str) -> tuple[int, int, str]:
         tags = self._spec_tags(name)
+        spec = next((s for s in self.registry.specs if s.name == name), None)
+        is_demo = "demo" in tags or (spec is not None and spec.source == "demo")
         if "unreliable" in tags:
             rank = 2
         elif "fast" in tags:
             rank = 0
         else:
             rank = 1
-        return (rank, name)
+        # Prefer real providers over demos; demos remain as fallback.
+        return (1 if is_demo else 0, rank, name)
 
     def _select(self, n: int, exclude: frozenset[str] = frozenset()) -> list[Provider]:
         names = [name for name in self.registry.active_names() if name not in exclude]
-        names.sort(key=self._rank)
-        chosen = names[: max(1, n)]
+        real = [name for name in names if self._rank(name)[0] == 0]
+        pool = real or names  # prefer real providers; use demos only when none are active
+        pool.sort(key=self._rank)
+        chosen = pool[: max(1, n)]
         return [self.registry.get(name) for name in chosen if self.registry.get(name)]
 
     # -- helpers ---------------------------------------------------------

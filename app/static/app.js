@@ -35,13 +35,20 @@ function escapeHtml(s) {
 async function loadProviders() {
   try {
     const res = await fetch("/api/providers");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     providers = data.providers || [];
     els.activeCount.textContent = data.count_active ?? 0;
     els.catalogCount.textContent = data.count_catalog ?? providers.length;
     els.workerState.textContent = data.browser_worker ? "on" : "off";
     renderProviders();
+    if (!data.count_active) {
+      els.trace.textContent = "No active providers. Enable a mock or start the browser worker.";
+    } else {
+      els.trace.textContent = `Ready. ${data.count_active} provider(s) active.`;
+    }
   } catch (err) {
+    els.trace.textContent = `Cannot reach API: ${err}`;
     log(`failed to load providers: ${err}`);
   }
 }
