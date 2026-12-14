@@ -152,9 +152,13 @@ def _run_prompt(browser, adapter: dict, prompt: str, timeout: float | None = Non
     entry = adapter.get("entry") or adapter.get("url")
     if not entry:
         return {"ok": False, "error": "adapter missing entry url"}
-    input_sels = _as_list(adapter.get("input_sel")) or ["textarea", "[contenteditable='true']", "[role='textbox']"]
-    send_sels = _as_list(adapter.get("send_sel")) or ["button[type=submit]", "button[aria-label*='Send']"]
-    reply_sels = _as_list(adapter.get("reply_sel")) or ["[class*=markdown]", "[data-message-author-role='assistant']"]
+    default_inputs = ["textarea", "[contenteditable='true']", "[role='textbox']", "input[type='text']"]
+    default_sends = ["button[type=submit]", "button[aria-label*='Send']", "button:has-text('Send')"]
+    default_replies = ["[class*=markdown]", "[data-message-author-role='assistant']", ".assistant-message", ".message-assistant", "[class*='assistant']"]
+    # Use adapter-provided selectors first, then fall back to defaults.
+    input_sels = _as_list(adapter.get("input_sel")) + [s for s in default_inputs if s not in _as_list(adapter.get("input_sel"))]
+    send_sels = _as_list(adapter.get("send_sel")) + [s for s in default_sends if s not in _as_list(adapter.get("send_sel"))]
+    reply_sels = _as_list(adapter.get("reply_sel")) + [s for s in default_replies if s not in _as_list(adapter.get("reply_sel"))]
     stability_ms = int(adapter.get("stability_ms", 1200))
 
     context = None
