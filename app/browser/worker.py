@@ -61,8 +61,9 @@ def _norm_text(text: str) -> str:
     return "\n".join(line.rstrip() for line in (text or "").replace("\r", "").split("\n")).strip()
 
 
-def _locator_text(locator) -> str:
+def _locator_text(locator, ignore: set[str] | None = None) -> str:
     """Best-effort text extraction from the last meaningful match."""
+    ignore = ignore or set()
     try:
         texts = locator.all_inner_texts()
     except Exception:  # noqa: BLE001
@@ -70,10 +71,11 @@ def _locator_text(locator) -> str:
     # Prefer the last non-empty block; some UIs keep an empty trailing node.
     for text in reversed(texts):
         t = _norm_text(text)
-        if t:
+        if t and t not in ignore:
             return t
     try:
-        return _norm_text(locator.last.inner_text(timeout=1500))
+        t = _norm_text(locator.last.inner_text(timeout=1500))
+        return "" if t in ignore else t
     except Exception:  # noqa: BLE001
         return ""
 
@@ -88,12 +90,12 @@ def _as_list(value: Any) -> list[str]:
     return []
 
 
-def _stable_text(locator, stability_ms: int, deadline: float) -> str:
+def _stable_text(locator, stability_ms: int, deadline: float, ignore: set[str] | None = None) -> str:
     """Poll until the extracted reply text stops changing."""
     last = ""
     last_change = time.time()
     while time.time() < deadline:
-        text = _locator_text(locator)
+        text = _locator_text(locator, ignore=ignore)
         if not text:
             text = last
         if text != last:
@@ -187,8 +189,9 @@ def _run_prompt(browser, adapter: dict, prompt: str, timeout: float | None = Non
             page.keyboard.insert_text(prompt)
 
         replies = _reply_locator(page, reply_sels)
+        prompt_norm = _norm_text(prompt)
         try:
-            before_text = _locator_text(replies)
+            before_text = _locator_text(replies, ignore={prompt_norm})
         except Exception:  # noqa: BLE001
             before_text = ""
 
@@ -210,9 +213,10 @@ def _run_prompt(browser, adapter: dict, prompt: str, timeout: float | None = Non
 
         appear_deadline = time.time() + min(timeout, 35)
         appeared = False
+        ignore = {prompt_norm}
         while time.time() < appear_deadline:
             try:
-                current = _locator_text(replies)
+                current = _locator_text(replies, ignore=ignore)
                 # New non-empty text that differs from pre-send content counts as a reply.
                 if current and current != before_text:
                     appeared = True
@@ -226,7 +230,7 @@ def _run_prompt(browser, adapter: dict, prompt: str, timeout: float | None = Non
                 "error": f"no reply appeared (selectors {reply_sels!r}, {_page_hint(page)}). Provider may need login/CAPTCHA or selectors need update.",
             }
 
-        text = _stable_text(replies, stability_ms, min(time.time() + 45, time.time() + timeout))
+        text = _stable_text(replies, stability_ms, min(time.time() + 45, time.time() + timeout), ignore=ignore)
         if not text.strip():
             sample = []
             try:
